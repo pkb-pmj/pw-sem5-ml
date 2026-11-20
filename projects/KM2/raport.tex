@@ -66,24 +66,148 @@
 
 \section{Ścieżka przetwarzania danych (\textit{pipeline})}
 
-Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.
+Zmieniłem nazwę \texttt{PAY\_0} na \texttt{PAY\_1}, żeby zgadzało się z pozostałymi zmiennymi (\texttt{BILL\_AMT}, \texttt{PAY\_AMT}).
+\\
+Dane podzieliłem w stosunku 80/20 (\texttt{train\_test\_split}, \texttt{random\_state=2137}).
+\\
+Zmienna docelowa jest niezbalansowana, więc użyłem w obu modelach \texttt{class\_weight="balanced"} -- nie wpływa to znacząco na ROC AUC, ale za darmo poprawia recall prawie dwukrotnie, więc szkoda nie skorzystać.
+\\
+Ze względu na różną naturę modeli, zastosowałem dwa osobne preprocesory:
+
+\begin{itemize}
+    \item \textbf{tree\_preprocessor} (dla drzewa):
+    \begin{itemize}
+        \item numeryczne
+        \begin{itemize}
+            \item imputer mediany (odporność na outliers w \texttt{BILL\_AMT}, \texttt{PAY\_AMT}),
+            \item bez skalera -- drzewa dzielą dane przez sortowanie, więc monotoniczna transformacja nie zmienia podziałów,
+        \end{itemize}
+        \item kategoryczne (\texttt{SEX}, \texttt{EDUCATION}, \texttt{MARRIAGE})
+        \begin{itemize}
+            \item imputer zamieniający braki danych na najczęściej występującą wartość (modę),
+            \item \texttt{OneHotEncoder(drop="if\_binary", handle\_unknown="ignore")},
+        \end{itemize}
+    \end{itemize}
+
+    \item \textbf{regression\_preprocessor} (dla regresji logistycznej):
+    \begin{itemize}
+        \item numeryczne
+        \begin{itemize}
+            \item imputer mediany,
+            \item \texttt{RobustScaler(quantile\_range=(10, 90))} -- odporny na grube ogony w danych finansowych,
+        \end{itemize}
+        \item kategoryczne
+        \begin{itemize}
+            \item imputer mody,
+            \item grupowanie rzadkich/nieopisanych kategorii przez \texttt{FunctionTransformer} (\texttt{EDUCATION}: 0,5,6 $\to$ 4; \texttt{MARRIAGE}: 0 $\to$ 3),
+            \item one-hot encoder
+        \end{itemize}
+        \item zmienne \texttt{PAY\_1..6}
+        \begin{itemize}
+            \item imputer mody,
+            \item traktowanie ich jako kategoryczne daje lepsze wyniki (przyjmują tylko kilka różnych wartości całkowitych, więc ma to sens), jest to pojedyncza zmiana która najbardziej poprawiła ROC AUC,
+            \item podaję z góry wszystkie wartości jakie przyjmują, żeby uniknąć sytuacji, że któraś wartość nie pojawia się w zbiorze treningowym, a w walidacyjnym się pojawia i jest zamieniana na same zera (częsta sytuacja),
+        \end{itemize}
+    \end{itemize}
+\end{itemize}
 
 \section{Model drzewa decyzyjnego}
 
-Curabitur pretium tincidunt lacus. Nulla gravida orci a odio. Nullam varius, turpis et commodo pharetra, est eros bibendum elit, nec luctus magna felis sollicitudin mauris. Integer in mauris eu nibh euismod gravida. Duis ac tellus et risus vulputate vehicula. Donec lobortis risus a elit. Etiam dui sem, fermentum vitae, sagittis id, malesuada in, quam. Proin suscipit ligula sit amet nulla.
+\textbf{Model:} \texttt{DecisionTreeClassifier} (\texttt{random\_state=2137}).\\
+\textbf{Optymalizacja:} \texttt{RandomizedSearchCV} (\texttt{n\_iter=50}, \texttt{cv=KFold(10)}, \texttt{scoring="roc\_auc"}).
+\\
+\\
+Przestrzeń i wynik optymalizacji drzewa:
 
-\section{Alternatywny model uczenia maszynowego}
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Hiperparametr} & \textbf{Wartość / zakres} \\
+\midrule
+\texttt{criterion}        & \{gini, entropy\} \\
+\texttt{max\_depth}       & $\{5, 6, \dots, 14\}$ \\
+\texttt{max\_leaf\_nodes} & $\{10, 11, \dots, 24\}$ \\
+\midrule
+\textbf{Najlepsze: criterion}        & entropy \\
+\textbf{Najlepsze: max\_depth}       & 7 \\
+\textbf{Najlepsze: max\_leaf\_nodes} & 17 \\
+\midrule
+ROC AUC (CV)  & 0.740443 \\
+ROC AUC (test) & 0.75205 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
-Phasellus fermentum in dolor id feugiat. Mauris porta, dui vitae sodales finibus, erat ante hendrerit sapien, eget vestibulum massa dui sit amet nulla. Suspendisse potenti. In hac habitasse platea dictumst. Morbi nec sodales mauris. Proin nec mauris non lectus convallis sollicitudin.
+\textbf{Wnioski:} \textit{entropy} wygrywa z \textit{gini}; ograniczenie liści do 17 daje dobrą regularyzację i zapobiega przeuczeniu, model dobrze się generalizuje.
+
+\section{Alternatywny model uczenia maszynowego -- regresja logistyczna}
+
+
+\textbf{Model:} \texttt{LogisticRegression} (solver \texttt{saga}, \texttt{class\_weight="balanced"}, \texttt{max\_iter=10\,000}).\\
+\textbf{Rodzina:} modele liniowe (kontrast dla drzewa -- inna rodzina algorytmów).\\
+\textbf{Optymalizacja:} \texttt{RandomizedSearchCV} (\texttt{n\_iter=50}, \texttt{cv=KFold(10)}, \texttt{scoring="roc\_auc"}).
+\\
+\\
+Przestrzeń i wynik optymalizacji regresji logistycznej:
+
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Hiperparametr} & \textbf{Wartość / zakres} \\
+\midrule
+\texttt{C}        & \texttt{reciprocal(1e-3, 1e3)} (log-uniform) \\
+\texttt{l1\_ratio} & \texttt{uniform(0, 1)} (ElasticNet) \\
+\midrule
+\textbf{Najlepsze: C}        & 0.04 \\
+\textbf{Najlepsze: l1\_ratio} & 0.15 \\
+\midrule
+ROC AUC (CV)  & 0.764316 \\
+ROC AUC (test) & 0.760887 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Wnioski:} Mała wartość C oznacza bardzo silną regularyzację, co może wynikać z dużej liczby silnie skorelowanych cech.
 
 \section{Ewaluacja i porównanie wyników}
 
-Aliquam erat volutpat. Ut ut dui quam. Vivamus sit amet felis odio. Quisque ac magna sit amet massa tristique hendrerit. Fusce felis quam, pharetra at gravida ac, sodales ac est. Praesent nibh massa, interdum elementum sed, Fusce felis quam, pharetra at gravida ac, sodales ac est.
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Model} & \textbf{ROC AUC} & \textbf{F1} & \textbf{Accuracy} & \textbf{Recall} \\
+\midrule
+Drzewo decyzyjne    & 0.752050 & 0.493894 & 0.708594 & 0.634146 \\
+Regresja logistyczna & 0.760887 & 0.507508 & 0.743750 & 0.588850 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
+Model regresji logistycznej jest trochę lepszy od drzewa decyzyjnego w prawie wszystkich metrykach, także w docelowej ROC AUC.
+Krzywe ROC wyglądają bardzo podobnie:
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.3\textwidth]{ROC-tree.png}
+\includegraphics[width=0.3\textwidth]{ROC-regression.png}
+\caption{Krzywe ROC dla obu modeli na zbiorze testowym (drzewo po lewej, regresja po prawej).}
+\end{figure}
 
 \section{Podsumowanie i Wnioski}
 
-Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt. Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit, sed quia non numquam eius modi tempora incidunt ut labore et dolore magnam aliquam quaerat voluptatem. 
+\begin{itemize}
+    \item Pipeline działa poprawnie.
+    \item Regresja logistyczna (ROC AUC = 0.761) > Drzewo (0.752) -- różnica niewielka, ale stabilna w CV i na zbiorze testowym.
+    \item Osobne preprocesory dla modeli to dobra praktyka -- drzewo nie potrzebuje skalera, regresja wymaga.
+    \item \textbf{Kierunek na KM3:}
+    \begin{itemize}
+        \item modele ensemble'owe (RandomForest / XGBoost / LightGBM),
+        \item inżynieria cech (stosy \texttt{PAY\_AMT/BILL\_AMT}, trendy spłat),
+        \item strojenie progu decyzyjnego pod kątem recall.
+    \end{itemize}
+\end{itemize}
 
 % ------------------------------- %
 % ---  KONIEC TREŚCI RAPORTU  --- %
